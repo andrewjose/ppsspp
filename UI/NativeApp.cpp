@@ -131,6 +131,7 @@
 #include "Core/Util/PSARUnpack.h"
 #ifdef PPSSPP_HAS_FRAMEGEN
 #include "Common/GPU/Vulkan/FrameGen/FrameGenTypes.h"
+#include "Common/GPU/Vulkan/FrameGen/FrameGenStatus.h"
 #endif
 #include "Core/WebServer.h"
 #include "Core/TiltEventProcessor.h"
@@ -638,6 +639,48 @@ static void ClearFailedGPUBackends() {
 	File::Delete(failedBackendsFile);
 }
 
+#ifdef PPSSPP_HAS_FRAMEGEN
+extern int g_frameGenDllGeneration;  // below
+
+// Personal builds can carry the user's own Lossless.dll inside the APK, as the asset
+// lossless/Lossless.dll. It is never committed or shipped: it's added to a built APK by hand
+// (see docs/frame-generation.md). If no DLL has been imported yet, the bundled one is installed
+// to PSP/SYSTEM exactly like an import, so nothing else changes. Builds without the asset skip this.
+static void InstallBundledLosslessDll() {
+	const Path dest = GetSysDirectory(DIRECTORY_SYSTEM) / "Lossless.dll";
+	if (File::Exists(dest)) {
+		if (g_Config.sFrameGenDllPath.empty()) {
+			g_Config.sFrameGenDllPath = dest.ToString();
+		}
+		return;
+	}
+	if (!g_Config.sFrameGenDllPath.empty() && File::Exists(Path(g_Config.sFrameGenDllPath))) {
+		return;
+	}
+	size_t size = 0;
+	uint8_t *data = g_VFS.ReadFile("lossless/Lossless.dll", &size);
+	if (!data) {
+		return;
+	}
+	const Path temp = GetSysDirectory(DIRECTORY_SYSTEM) / "Lossless.dll.tmp";
+	const bool written = size > 0 && File::WriteDataToFile(false, data, size, temp);
+	delete[] data;
+	if (!written) {
+		ERROR_LOG(Log::G3D, "LSFG: couldn't install the bundled Lossless.dll to %s", temp.c_str());
+		return;
+	}
+	const std::string error = VulkanFrameGen::ValidateDll(temp.ToString());
+	if (!error.empty() || !File::Rename(temp, dest)) {
+		File::Delete(temp, true);
+		ERROR_LOG(Log::G3D, "LSFG: bundled Lossless.dll not installed: %s", error.empty() ? "rename failed" : error.c_str());
+		return;
+	}
+	g_Config.sFrameGenDllPath = dest.ToString();
+	g_frameGenDllGeneration++;
+	NOTICE_LOG(Log::G3D, "LSFG: installed the bundled Lossless.dll to %s", dest.c_str());
+}
+#endif
+
 void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineOptions, const char *savegame_dir, const char *external_dir, const char *cache_dir) {
 	net::Init();  // This needs to happen before we load the config. So on Windows we also run it in Main. It's fine to call multiple times.
 
@@ -845,6 +888,10 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 		g_Config.SetAppendedConfigIni(Path(cmdLineOptions.appendConfig.value()));
 		g_Config.LoadAppendedConfig();
 	}
+
+#ifdef PPSSPP_HAS_FRAMEGEN
+	InstallBundledLosslessDll();
+#endif
 
 	// Has to be after the config is loaded: it only starts a service thread if UPnP is enabled,
 	// and g_Config.Init() above doesn't read the ini, it just builds a lookup table.

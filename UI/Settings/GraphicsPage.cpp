@@ -32,6 +32,7 @@
 #include "Common/GPU/thin3d.h"
 #include "Common/System/Display.h"
 #include "Common/System/NativeApp.h"
+#include "Common/File/VFS/VFS.h"
 #include "Common/System/System.h"
 #include "Common/UI/PopupScreens.h"
 #include "Common/UI/ScreenManager.h"
@@ -149,7 +150,8 @@ static void BuildFrameGenPage(SettingsPage *page) {
 	if (!g_Config.sFrameGenDllPath.empty()) {
 		dllStatus = VulkanFrameGen::ValidateDll(g_Config.sFrameGenDllPath);
 		if (dllStatus.empty()) {
-			dllStatus = "OK";
+			// A personal build can carry the DLL inside the APK (see InstallBundledLosslessDll).
+			dllStatus = g_VFS.Exists("lossless/Lossless.dll") ? "OK (bundled with this build)" : "OK";
 		}
 	}
 	page->Info({I18NCat::GRAPHICS, "Lossless.dll"}, dllStatus);
