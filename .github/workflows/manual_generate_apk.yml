@@ -16,7 +16,7 @@ on:
         - LegacyOptimized
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
 
@@ -77,11 +77,3 @@ jobs:
         with:
           name: android-${{ github.event.inputs.buildVariant }} build
           path: ppsspp/
-
-      # Test branches only: also publish the APK as a prerelease, which is easier to download than an artifact.
-      - name: Publish test prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="test-${GITHUB_REF_NAME//\//-}-run${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" ppsspp/*.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$TAG" --notes "Test build of $GITHUB_REF_NAME at $GITHUB_SHA (${{ github.event.inputs.buildVariant }}). Not a release."
