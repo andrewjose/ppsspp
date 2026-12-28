@@ -306,7 +306,7 @@ void DrawEngineD3D11::Flush() {
 	GEPrimitiveType prim = prevPrim_;
 
 	// Always use software for flat shading to fix the provoking index.
-	bool useHWTransform = CanUseHardwareTransform(prim) && gstate.getShadeMode() != GE_SHADE_FLAT;
+	bool useHWTransform = CanUseHardwareTransform(prim) && !NeedsProvokingVertex();
 	if (clipInfoFlags_ & ClipInfoFlags::Valid) {
 		if (clipInfoFlags_ & ClipInfoFlags::SoftClipCull) {
 			useHWTransform = false;
@@ -317,6 +317,9 @@ void DrawEngineD3D11::Flush() {
 		ClipInfoFlags changed = (ClipInfoFlags)((u32)clipInfoFlags_ ^ (u32)lastClipInfoFlags_);
 		if (changed & (ClipInfoFlags::DepthClampFragment | ClipInfoFlags::MinMaxZDiscard)) {
 			gstate_c.Dirty(DIRTY_VERTEXSHADER_STATE | DIRTY_FRAGMENTSHADER_STATE | DIRTY_RASTER_STATE);
+		}
+		if (changed & ClipInfoFlags::NoNearClip) {
+			gstate_c.Dirty(DIRTY_VERTEXSHADER_STATE);
 		}
 		if (changed & ClipInfoFlags::FlatZ) {
 			gstate_c.Dirty(DIRTY_TEXTURE_PARAMS);

@@ -216,6 +216,7 @@ void DrawEngineVulkan::Invalidate(InvalidationCallbackFlags flags) {
 		// If we add back "seldomly-changing" descriptors, we might use this again.
 	}
 	if (flags & InvalidationCallbackFlags::RENDER_PASS_STATE) {
+		framebufferManager_->NotifyNewRenderPass();
 		// If have a new render pass, dirty our dynamic state so it gets re-set.
 		//
 		// Dirty everything that has dynamic state that will need re-recording.
@@ -239,7 +240,7 @@ void DrawEngineVulkan::Flush() {
 
 	// Always use software for flat shading to fix the provoking index
 	// if the provoking vertex extension is not available.
-	bool provokingVertexOk = gstate.getShadeMode() != GE_SHADE_FLAT;
+	bool provokingVertexOk = !NeedsProvokingVertex();
 	if (renderManager->GetVulkanContext()->GetDeviceFeatures().enabled.provokingVertex.provokingVertexLast) {
 		provokingVertexOk = true;
 	}
@@ -254,6 +255,9 @@ void DrawEngineVulkan::Flush() {
 		ClipInfoFlags changed = (ClipInfoFlags)((u32)clipInfoFlags_ ^ (u32)lastClipInfoFlags_);
 		if (changed & (ClipInfoFlags::DepthClampFragment | ClipInfoFlags::MinMaxZDiscard)) {
 			gstate_c.Dirty(DIRTY_VERTEXSHADER_STATE | DIRTY_FRAGMENTSHADER_STATE | DIRTY_RASTER_STATE);
+		}
+		if (changed & ClipInfoFlags::NoNearClip) {
+			gstate_c.Dirty(DIRTY_VERTEXSHADER_STATE);
 		}
 		if (changed & ClipInfoFlags::FlatZ) {
 			gstate_c.Dirty(DIRTY_TEXTURE_PARAMS);

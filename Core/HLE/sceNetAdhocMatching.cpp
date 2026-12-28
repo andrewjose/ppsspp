@@ -32,7 +32,6 @@
 #include "Common/System/OSD.h"
 #include "Common/Data/Text/I18n.h"
 #include "Core/Config.h"
-#include "Core/Reporting.h"
 #include "Core/MemMapHelpers.h"
 #include "Common/Serialize/SerializeFuncs.h"
 
@@ -393,7 +392,9 @@ void sendCancelPacket(SceNetAdhocMatchingContext * context, SceNetEtherAddr * ma
 	}
 
 	// Delete Peer
-	else {
+	else if (context->mode == PSP_ADHOC_MATCHING_MODE_P2P && peer->state == PSP_ADHOC_MATCHING_PEER_CANCEL_IN_PROGRESS) {
+		deletePeer(context, peer);
+	} else {
 		// Instead of removing peer immediately, We should give a little time before removing the peer and let it timed out? so it can send the BYE packet when stopping AdhocMatching after Canceling it
 		peer->lastping = CoreTiming::GetGlobalTimeUsScaled();
 	}
@@ -987,9 +988,8 @@ void actOnCancelPacket(SceNetAdhocMatchingContext * context, SceNetEtherAddr * s
 			// Spawn Leave / Kick Event
 			spawnLocalEvent(context, PSP_ADHOC_MATCHING_EVENT_LEAVE, sendermac, optlen, opt);
 
-			// Delete Peer from List
-			//deletePeer(context, peer);
-			peer->lastping = 0;
+			// Delete Peer from List so we don't immediately time out and bounce CANCEL back.
+			deletePeer(context, peer);
 		}
 
 		// Cancel Join Request
@@ -997,9 +997,9 @@ void actOnCancelPacket(SceNetAdhocMatchingContext * context, SceNetEtherAddr * s
 			// Spawn Request Cancel Event
 			spawnLocalEvent(context, PSP_ADHOC_MATCHING_EVENT_CANCEL, sendermac, optlen, opt);
 
-			// Delete Peer from List
-			//deletePeer(context, peer);
-			peer->lastping = 0;
+			// Back to a known peer from its hellos, without triggering a spurious TIMEOUT.
+			peer->state = PSP_ADHOC_MATCHING_PEER_OFFER;
+			peer->lastping = CoreTiming::GetGlobalTimeUsScaled();
 		}
 	}
 }
@@ -1264,7 +1264,7 @@ static void matchingHandleInput(SceNetAdhocMatchingContext *context) {
 		{
 			std::lock_guard<std::recursive_mutex> peerGuard(peerlock);
 			std::lock_guard<std::recursive_mutex> socketGuard(*context->socketlock);
-			recvresult = sceNetAdhocPdpRecv(currentMIPS, context->socket, &sendermac, &senderport, context->rxbuf, &rxbuflen, 0, ADHOC_F_NONBLOCK);
+			recvresult = hleCall(sceNetAdhoc, int, sceNetAdhocPdpRecv, currentMIPS, context->socket, &sendermac, &senderport, context->rxbuf, &rxbuflen, 0, ADHOC_F_NONBLOCK);
 		}
 		if (recvresult != 0 || rxbuflen <= 0) {
 			break;
@@ -2528,6 +2528,11 @@ int sceNetAdhocMatchingGetPoolStat(u32 poolstatPtr) {
 void __NetMatchingCallbacks() { //(int matchingId)
 	std::lock_guard<std::recursive_mutex> adhocGuard(adhocEvtMtx);
 	hleSkipDeadbeef();
+	if (__KernelGetCurThread() == 0) {
+		// The game's handler, which runs on this thread, stopped matching. That deleted the thread.
+		hleReSchedule("matching thread deleted");
+		return hleNoLogVoid();
+	}
 	// Note: Super Pocket Tennis / Thrillville Off the Rails seems to have a very short timeout (ie. ~5ms) while waiting for the event to arrived on the callback handler, but Lord of Arcana may not work well with 5ms (~3m or ~10ms seems to be good)
 	// Games with 4-players or more (ie. Gundam: Senjou No Kizuna Portable) will also need lower delay/latency (ie. ~3ms seems to be good, 2ms or lower doesn't work well) so MatchingEvents can be processed faster, thus won't be piling up in the queue.
 	// Using 3ms seems to fix Player list issue on StarWars The Force Unleashed.

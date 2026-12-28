@@ -305,7 +305,8 @@ void LinkedShader::UpdateUniforms(const ShaderID &vsid, const ShaderLanguageDesc
 	// Update any dirty uniforms before we draw
 	if (dirty & DIRTY_PROJMATRIX) {
 		Matrix4x4 matrix;
-		memcpy(&matrix, gstate.projMatrix, 16 * sizeof(float));
+		float temp[16];
+		memcpy(&matrix, GetRenderProjMatrix(temp), 16 * sizeof(float));
 		render_->SetUniformM4x4(&u_proj, matrix.m);
 	}
 	if (dirty & DIRTY_FRAMEBUFFER_DIM) {
@@ -384,7 +385,8 @@ void LinkedShader::UpdateUniforms(const ShaderID &vsid, const ShaderLanguageDesc
 		SetMatrix4x3(render_, &u_world, gstate.worldMatrix);
 	}
 	if (dirty & DIRTY_VIEWMATRIX) {
-		SetMatrix4x3(render_, &u_view, gstate.viewMatrix);
+		float temp[12];
+		SetMatrix4x3(render_, &u_view, GetRenderViewMatrix(temp));
 	}
 	if (dirty & DIRTY_TEXMATRIX) {
 		SetMatrix4x3(render_, &u_texmtx, gstate.tgenMatrix);
@@ -605,7 +607,7 @@ Shader *ShaderManagerGLES::ApplyVertexShader(bool useHWTransform, u32 vertexType
 }
 
 LinkedShader *ShaderManagerGLES::ApplyFragmentShader(VShaderID VSID, Shader *vs, const ComputedPipelineState &pipelineState, ClipInfoFlags clipInfoFlags, bool pixelMapped) {
-	DirtyDepalIfPixelMappedChanged(pixelMapped);
+	DirtyDepalForDraw(pixelMapped);
 	uint64_t dirty = gstate_c.GetDirtyUniforms();
 	if (dirty) {
 		if (lastShader_)
@@ -758,7 +760,6 @@ enum class CacheDetectFlags {
 };
 
 #define CACHE_HEADER_MAGIC 0x83277592
-#define CACHE_VERSION 48
 
 struct CacheHeader {
 	uint32_t magic;
@@ -775,7 +776,7 @@ bool ShaderManagerGLES::LoadCacheFlags(File::IOFile &f, DrawEngineGLES *drawEngi
 	if (!f.ReadArray(&header, 1)) {
 		return false;
 	}
-	if (header.magic != CACHE_HEADER_MAGIC || header.version != CACHE_VERSION) {
+	if (header.magic != CACHE_HEADER_MAGIC || header.version != SHADER_CACHE_VERSION) {
 		return false;
 	}
 
@@ -944,14 +945,15 @@ void ShaderManagerGLES::SaveCache(const Path &filename, DrawEngineGLES *drawEngi
 	// TODO: We shouldn't save the cache if we're just running a frame dump.
 
 	INFO_LOG(Log::G3D, "Saving the shader cache to '%s'", filename.c_str());
-	FILE *f = File::OpenCFile(filename, "wb");
+	Path tempFilename;
+	FILE *f = BeginShaderCacheSave(filename, &tempFilename);
 	if (!f) {
 		// Can't save, give up for now.
 		return;
 	}
 	CacheHeader header;
 	header.magic = CACHE_HEADER_MAGIC;
-	header.version = CACHE_VERSION;
+	header.version = SHADER_CACHE_VERSION;
 	header.detectFlags = 0;
 	header.useFlags = gstate_c.GetUseFlags();
 	header.numVertexShaders = GetNumVertexShaders();
@@ -977,9 +979,7 @@ void ShaderManagerGLES::SaveCache(const Path &filename, DrawEngineGLES *drawEngi
 		fwrite(&vsid, 1, sizeof(vsid), f);
 		fwrite(&fsid, 1, sizeof(fsid), f);
 	}
-	fclose(f);
-	if (!AppendShaderCacheChecksum(filename)) {
+	if (!FinishShaderCacheSave(f, true, tempFilename, filename)) {
 		ERROR_LOG(Log::G3D, "Failed to write the shader cache");
-		File::Delete(filename);
 	}
 }
