@@ -225,6 +225,20 @@ inline void System_SetWindowTitle(std::string_view param) {
 }
 
 
+// Says it with the user's screen reader, instead of what it's currently saying.
+inline void System_ScreenReaderSpeak(std::string_view text) {
+	g_requestManager.MakeSystemRequest(SystemRequestType::SCREEN_READER_SPEAK, NO_REQUESTER_TOKEN, nullptr, nullptr, text, "", 0);
+}
+
+// The responseValue an IAP request's failure callback gets.
+enum class IAPFailure {
+	OTHER = 0,
+	CANCELLED,  // The user cancelled. Nothing to report.
+	DEFERRED,  // Ask to Buy: waiting for a parent's approval.
+	DISABLED,  // In-app purchases are turned off on this device (Screen Time, for example).
+	BUSY,  // Another purchase or restore is still going.
+};
+
 inline void System_IAPRestorePurchases(RequesterToken token, RequestCallback callback, RequestFailedCallback failedCallback = nullptr) {
 	g_requestManager.MakeSystemRequest(SystemRequestType::IAP_RESTORE_PURCHASES, token, callback, failedCallback, "", "", 0);
 }

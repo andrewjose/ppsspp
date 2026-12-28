@@ -25,9 +25,11 @@
 #include "Common/StringUtils.h"
 #include "Common/Thread/ThreadUtil.h"
 #include "Common/TimeUtil.h"
+#include "Core/Config.h"
 #include "Core/Core.h"
 #include "Core/Debugger/WebSocket.h"
 #include "Core/Debugger/WebSocket/WebSocketUtils.h"
+#include "Core/RetroAchievements.h"
 
 // This WebSocket (connected through the same port as disc sharing) allows API/debugger access to PPSSPP.
 // Currently, the only subprotocol "debugger.ppsspp.org" uses a simple JSON based interface.
@@ -203,7 +205,7 @@ void WebSocketNotifyBreakpointHit(const BreakpointHit &hit) {
 void WebSocketDebuggerTick() {
 	// Poll unconditionally, even with nothing connected: these track transitions, and skipping them
 	// would let the "previous" state go stale and fire a bogus event at whoever connects next.
-	const std::string gameEvent = GameBroadcaster::PollChange();
+	const std::vector<std::string> gameEvents = GameBroadcaster::PollChange();
 	const std::string steppingEvent = SteppingBroadcaster::PollChange();
 
 	std::lock_guard<std::mutex> guard(g_sinkLock);
@@ -221,7 +223,7 @@ void WebSocketDebuggerTick() {
 				sink->Push("stepping", steppingPrime);
 			continue;
 		}
-		if (!gameEvent.empty())
+		for (const std::string &gameEvent : gameEvents)
 			sink->Push("game", gameEvent);
 		if (!steppingEvent.empty())
 			sink->Push("stepping", steppingEvent);
@@ -230,8 +232,11 @@ void WebSocketDebuggerTick() {
 
 // Browsers let any page open a WebSocket to localhost, and the debugger can write files and memory.
 // So only accept pages from this machine, from this server (the bundled UI), or the official web
-// debugger. Non-browser clients don't send an Origin.
+// debugger. Non-browser clients don't send an Origin. bRemoteDebuggerAnyOrigin turns the check off.
 static bool IsAllowedOrigin(const http::ServerRequest &request) {
+	if (g_Config.bRemoteDebuggerAnyOrigin) {
+		return true;
+	}
 	std::string origin;
 	if (!request.GetHeader("origin", &origin)) {
 		return true;
@@ -273,13 +278,28 @@ static bool IsAllowedOrigin(const http::ServerRequest &request) {
 	return isIP && request.GetHeader("host", &host) && toLower(host) == hostPort;
 }
 
+// RetroAchievements hardcore mode bans debugging, as the native debuggers do. These events can't
+// read or change the emulated machine. game.speed.* and game.state.* refuse in hardcore mode themselves.
+// cpu.resume is allowed so that a breakpoint set before hardcore mode came up can't leave the game stuck.
+static bool AllowedInHardcoreMode(std::string_view event) {
+	if (event == "version" || event == "cpu.resume") {
+		return true;
+	}
+	for (std::string_view prefix : { "broadcast.", "client.", "log.", "game.", "gpu.stats." }) {
+		if (startsWith(event, prefix)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void HandleDebuggerRequest(const http::ServerRequest &request) {
 	SetCurrentThreadName("WebSocketDebugger");
 
 	if (!IsAllowedOrigin(request)) {
 		std::string origin;
 		request.GetHeader("origin", &origin);
-		WARN_LOG(Log::Debugger, "Rejected debugger connection from origin '%s'", origin.c_str());
+		WARN_LOG(Log::Debugger, "Rejected debugger connection from origin '%s' (RemoteDebuggerAnyOrigin is off)", origin.c_str());
 		request.WriteHttpResponseHeader("1.1", 403, -1, "text/plain");
 		request.Out()->Push("Origin not allowed.");
 		return;
@@ -334,7 +354,9 @@ void HandleDebuggerRequest(const http::ServerRequest &request) {
 
 		DebuggerRequest req(event, ws, root, &client_info);
 		auto eventFunc = eventHandlers.find(event);
-		if (eventFunc != eventHandlers.end()) {
+		if (eventFunc != eventHandlers.end() && Achievements::HardcoreModeActive() && !AllowedInHardcoreMode(event)) {
+			req.Fail("Not allowed in RetroAchievements hardcore mode");
+		} else if (eventFunc != eventHandlers.end()) {
 			eventFunc->second(req);
 			if (!req.Finish()) {
 				// The handler arranged something that finishes later - a step, a resume, a stats
@@ -343,7 +365,10 @@ void HandleDebuggerRequest(const http::ServerRequest &request) {
 				// carrying a hardcoded list of the events that don't answer. Everyone else sees
 				// exactly what they saw before; see client.config.set for why it can't be the
 				// default.
-				if (client_info.acknowledgeDeferred)
+				// A request that will be answered with its own ticket gets nothing now: that answer
+				// is its one reply, and a second message with the same ticket would be ambiguous.
+				bool ticketedReplyFollows = req.RepliesLater() && root.get("ticket");
+				if (client_info.acknowledgeDeferred && !ticketedReplyFollows)
 					ws->Send(DebuggerDeferredEvent(event, root));
 				// Poll more frequently for a second in case this triggers something.
 				highActivity = 1000;

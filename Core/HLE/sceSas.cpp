@@ -180,7 +180,9 @@ void __SasInit() {
 
 	sasMixEvent = CoreTiming::RegisterEvent("SasMix", sasMixFinish);
 
-	if (g_Config.bSeparateSASThread) {
+	// Off by default. The mix is short, and the game soon waits for it, so it's usually faster on the emulation thread:
+	// phones tend to run this thread on a slow core.
+	if (g_Config.bSASMixingThread) {
 		sasThreadState = SasThreadState::READY;
 		g_sasThread = std::thread(__SasThread);
 	} else {
@@ -245,14 +247,16 @@ static u32 sceSasInit(u32 core, u32 grainSize, u32 maxVoices, u32 outputMode, u3
 		return hleNoLog(SCE_SAS_ERROR_INVALID_SAMPLE_RATE);
 	}
 
+	__SasDrain();
 	sas->SetGrainSize(grainSize);
 	// Seems like the maxVoices param is actually ignored for all intents and purposes.
 	sas->maxVoices = PSP_SAS_VOICES_MAX;
 	sas->outputMode = outputMode;
 	for (int i = 0; i < sas->maxVoices; i++) {
+		// The settings made before don't carry over, not even from another core (we keep one set of
+		// voices for all of them.) See pspautotests audio/sascore/reinit.
+		sas->voices[i].Reset();
 		sas->voices[i].sampleRate = sampleRate;
-		sas->voices[i].playing = false;
-		sas->voices[i].loop = false;
 	}
 	return hleLogInfo(Log::sceSas, 0);
 }
@@ -741,7 +745,11 @@ static u32 __sceSasConcatenateATRAC3(u32 core, int voiceNum, u32 atrac3DataAddr,
 	DEBUG_LOG(Log::sceSas, "__sceSasConcatenateATRAC3(%08x, %i, %08x, %i)", core, voiceNum, atrac3DataAddr, atrac3DataLength);
 
 	SasVoice &v = sas->voices[voiceNum];
-	v.atrac3.Concatenate(atrac3DataAddr, atrac3DataLength);
+	int result = v.atrac3.Concatenate(atrac3DataAddr, atrac3DataLength);
+	if (result < 0) {
+		// The voice hasn't asked for more data yet. Normal for games that poll this.
+		return hleLogDebug(Log::sceSas, result, "already queued");
+	}
 	return hleLogDebug(Log::sceSas, 0);
 }
 

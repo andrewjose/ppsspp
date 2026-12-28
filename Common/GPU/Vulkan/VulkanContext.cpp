@@ -1,5 +1,8 @@
 #define __STDC_LIMIT_MACROS
 
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
@@ -8,6 +11,7 @@
 #include "Common/System/System.h"
 #include "Common/System/Display.h"
 #include "Common/Log.h"
+#include "Common/LogReporting.h"
 #include "Common/GPU/Shader.h"
 #include "Common/GPU/MiscTypes.h"
 #include "Common/GPU/Vulkan/VulkanContext.h"
@@ -382,6 +386,10 @@ VkResult VulkanContext::FinishInstanceInit() {
 			ChainStruct(props2, &pushProps);
 			ChainStruct(props2, &extHostMemProps);
 			ChainStruct(props2, &depthStencilResolveProps);
+			VkPhysicalDeviceDriverProperties driverProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+			if (tempProps.apiVersion >= VK_API_VERSION_1_2) {
+				ChainStruct(props2, &driverProps);
+			}
 			vkGetPhysicalDeviceProperties2(physical_devices_[i], &props2);
 
 			// Don't want bad pointers sitting around. Probably not really necessary.
@@ -393,6 +401,7 @@ VkResult VulkanContext::FinishInstanceInit() {
 			physicalDeviceProperties_[i].pushDescriptorProperties = pushProps;
 			physicalDeviceProperties_[i].externalMemoryHostProperties = extHostMemProps;
 			physicalDeviceProperties_[i].depthStencilResolve = depthStencilResolveProps;
+			physicalDeviceProperties_[i].driverID = driverProps.driverID;
 		}
 	} else {
 		for (uint32_t i = 0; i < gpu_count; i++) {
@@ -403,7 +412,7 @@ VkResult VulkanContext::FinishInstanceInit() {
 	// Log the list of devices.
 	INFO_LOG(Log::G3D, "%d Vulkan devices found:", (int)physicalDeviceProperties_.size());
 	for (const auto &props : physicalDeviceProperties_) {
-		INFO_LOG(Log::G3D, "%s (vendor: %08x)", props.properties.deviceName, props.properties.vendorID);
+		INFO_LOG(Log::G3D, "%s (vendor: %08x, device: %08x, driver version: %08x, driver ID: %d)", props.properties.deviceName, props.properties.vendorID, props.properties.deviceID, props.properties.driverVersion, (int)props.driverID);
 	}
 
 	if (extensionsLookup_.EXT_debug_utils) {
@@ -1018,6 +1027,11 @@ VkResult VulkanContext::CreateDevice(int physical_device, const std::vector<cons
 	allocatorInfo.physicalDevice = physical_devices_[physical_device_];
 	allocatorInfo.device = device_;
 	allocatorInfo.instance = instance_;
+#if PPSSPP_ARCH(32BIT)
+	// Mapping an allocation maps its whole memory block. With VMA's default 256 MB blocks, that often
+	// fails in a fragmented 32-bit address space.
+	allocatorInfo.preferredLargeHeapBlockSize = 32 * 1024 * 1024;
+#endif
 	VkResult result = vmaCreateAllocator(&allocatorInfo, &allocator_);
 	_assert_(result == VK_SUCCESS);
 	_assert_(allocator_ != VK_NULL_HANDLE);
@@ -1034,6 +1048,13 @@ VkResult VulkanContext::CreateDevice(int physical_device, const std::vector<cons
 		break;
 
 	case VULKAN_VENDOR_ARM:
+		// The name heuristic below reads Mali-G1-Ultra as G1. On Arm's driver,
+		// match the architecture and product major fields of the GPU ID instead.
+		if (props.apiVersion >= VK_API_VERSION_1_2 && GetPhysicalDeviceProperties().driverID == VK_DRIVER_ID_ARM_PROPRIETARY &&
+			((props.deviceID >> 16) & 0xF00F) == 0xE000) {
+			devicePerfClass_ = PerfClass::FAST;
+			break;
+		}
 		devicePerfClass_ = PerfClass::SLOW;
 		{
 			// Parse the device name as an ultra rough heuristic.
@@ -1553,14 +1574,6 @@ bool VulkanContext::ChooseGraphicsQueueWithoutSurface() {
 	return true;
 }
 
-int clamp(int x, int a, int b) {
-	if (x < a)
-		return a;
-	if (x > b)
-		return b;
-	return x;
-}
-
 static std::string surface_transforms_to_string(VkSurfaceTransformFlagsKHR transformFlags) {
 	std::string str;
 	if (transformFlags & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) str += "IDENTITY ";
@@ -1587,9 +1600,10 @@ bool VulkanContext::InitSwapchain(VkPresentModeKHR desiredPresentMode) {
 	}
 
 	VkResult res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_devices_[physical_device_], surface_, &surfCapabilities_);
-	if (res == VK_ERROR_SURFACE_LOST_KHR) {
-		// Not much to do.
-		ERROR_LOG(Log::G3D, "VK: Surface lost in InitSwapchain");
+	if (res != VK_SUCCESS) {
+		// Probably a lost surface. Not much to do.
+		ERROR_LOG_REPORT_ONCE(vkSurfaceCaps, Log::G3D, "VK: Failed to get the surface capabilities in InitSwapchain: %s", VulkanResultToString(res));
+		swapChainExtent_ = {};
 		return false;
 	}
 
@@ -1634,8 +1648,9 @@ bool VulkanContext::InitSwapchain(VkPresentModeKHR desiredPresentMode) {
 	}
 #endif
 
-	swapChainExtent_.width = clamp(currentExtent.width, surfCapabilities_.minImageExtent.width, surfCapabilities_.maxImageExtent.width);
-	swapChainExtent_.height = clamp(currentExtent.height, surfCapabilities_.minImageExtent.height, surfCapabilities_.maxImageExtent.height);
+	// Unsigned: a surface with no size limit (a Quest's 2D panel) reports a max extent of 0xFFFFFFFF.
+	swapChainExtent_.width = std::clamp(currentExtent.width, surfCapabilities_.minImageExtent.width, surfCapabilities_.maxImageExtent.width);
+	swapChainExtent_.height = std::clamp(currentExtent.height, surfCapabilities_.minImageExtent.height, surfCapabilities_.maxImageExtent.height);
 
 	INFO_LOG(Log::G3D, "surfCapabilities_.current after clamp: %dx%d min: %dx%d max: %dx%d computed: %dx%d cbdraw",
 		currentExtent.width, currentExtent.height,
@@ -1806,8 +1821,19 @@ bool VulkanContext::InitSwapchain(VkPresentModeKHR desiredPresentMode) {
 #endif
 
 	res = vkCreateSwapchainKHR(device_, &swap_chain_info, NULL, &swapchain_);
+	if (res != VK_SUCCESS && oldSwapchain != VK_NULL_HANDLE) {
+		// After a failed present, Android has already dropped the old swapchain, and doesn't accept it here.
+		ERROR_LOG_REPORT_ONCE(vkCreateSwapchainOld, Log::G3D, "vkCreateSwapchainKHR failed! %s. Trying without the old swapchain.", VulkanResultToString(res));
+		vkDestroySwapchainKHR(device_, oldSwapchain, nullptr);
+		oldSwapchain = VK_NULL_HANDLE;
+		swap_chain_info.oldSwapchain = VK_NULL_HANDLE;
+		res = vkCreateSwapchainKHR(device_, &swap_chain_info, NULL, &swapchain_);
+	}
 	if (res != VK_SUCCESS) {
-		ERROR_LOG(Log::G3D, "vkCreateSwapchainKHR failed! %s", VulkanResultToString(res));
+		ERROR_LOG_REPORT_ONCE(vkCreateSwapchain, Log::G3D, "vkCreateSwapchainKHR failed! %s", VulkanResultToString(res));
+		// Zero size, so we don't render to it. If this was a resize, VulkanGraphicsContext tries again later.
+		swapchain_ = VK_NULL_HANDLE;
+		swapChainExtent_ = {};
 		return false;
 	}
 	INFO_LOG(Log::G3D, "Created swapchain: %dx%d %s", swap_chain_info.imageExtent.width, swap_chain_info.imageExtent.height, (surfCapabilities_.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ? "(TRANSFER_SRC_BIT supported)" : "");
@@ -1869,7 +1895,11 @@ bool VulkanContext::CreateShaderModule(const std::vector<uint32_t> &spirv, VkSha
 	sm.pCode = spirv.data();
 	sm.codeSize = spirv.size() * sizeof(uint32_t);
 	sm.flags = 0;
+	std::unique_lock<std::mutex> compileLock = LockShaderCompile();
 	VkResult result = vkCreateShaderModule(device_, &sm, nullptr, shaderModule);
+	if (compileLock.owns_lock()) {
+		compileLock.unlock();
+	}
 	if (tag) {
 		SetDebugName(*shaderModule, VK_OBJECT_TYPE_SHADER_MODULE, tag);
 	}
@@ -1949,17 +1979,14 @@ bool SPIRVCache::Lookup(VkShaderStageFlagBits stage, GLSLVariant variant, const 
 	if (iter == entries_.end()) {
 		return false;
 	}
-	iter->second.used = true;
-	*spirv = iter->second.spirv;
+	*spirv = iter->second;
 	return true;
 }
 
 void SPIRVCache::Insert(VkShaderStageFlagBits stage, GLSLVariant variant, const char *source, const std::vector<uint32_t> &spirv) {
 	const Key key = MakeKey(stage, variant, source);
 	std::lock_guard<std::mutex> guard(mutex_);
-	Entry &entry = entries_[key];
-	entry.spirv = spirv;
-	entry.used = true;
+	entries_[key] = spirv;
 	dirty_ = true;
 }
 
@@ -1967,11 +1994,6 @@ void SPIRVCache::Clear() {
 	std::lock_guard<std::mutex> guard(mutex_);
 	entries_.clear();
 	dirty_ = false;
-}
-
-bool SPIRVCache::Read(FILE *f) {
-	std::lock_guard<std::mutex> guard(mutex_);
-	return ReadLocked(f);
 }
 
 // A bad entry is dropped rather than failing the whole read: it's only a cache, and the shader
@@ -2002,34 +2024,26 @@ bool SPIRVCache::ReadLocked(FILE *f) {
 			WARN_LOG(Log::G3D, "Bad entry in SPIR-V cache, skipping");
 			continue;
 		}
-		entries_[Key{ entryHeader.keyHash, entryHeader.keyLength }].spirv = std::move(spirv);
+		entries_[Key{ entryHeader.keyHash, entryHeader.keyLength }] = std::move(spirv);
 	}
 	return true;
 }
 
-bool SPIRVCache::Write(FILE *f, bool onlyUsed) {
+bool SPIRVCache::Write(FILE *f) {
 	std::lock_guard<std::mutex> guard(mutex_);
-	SPIRVCacheHeader header{ SPIRV_CACHE_MAGIC, SPIRV_CACHE_VERSION, 0 };
-	for (const auto &[key, entry] : entries_) {
-		if (entry.used || !onlyUsed) {
-			header.count++;
-		}
-	}
+	SPIRVCacheHeader header{ SPIRV_CACHE_MAGIC, SPIRV_CACHE_VERSION, (uint32_t)entries_.size() };
 	bool ok = fwrite(&header, sizeof(header), 1, f) == 1;
-	for (const auto &[key, entry] : entries_) {
+	for (const auto &[key, spirv] : entries_) {
 		if (!ok) {
 			break;
-		}
-		if (!entry.used && onlyUsed) {
-			continue;
 		}
 		SPIRVCacheEntryHeader entryHeader{};
 		entryHeader.keyHash = key.hash;
 		entryHeader.keyLength = key.length;
-		entryHeader.numWords = (uint32_t)entry.spirv.size();
-		entryHeader.checksum = (uint32_t)XXH3_64bits(entry.spirv.data(), entry.spirv.size() * sizeof(uint32_t));
+		entryHeader.numWords = (uint32_t)spirv.size();
+		entryHeader.checksum = (uint32_t)XXH3_64bits(spirv.data(), spirv.size() * sizeof(uint32_t));
 		ok = fwrite(&entryHeader, sizeof(entryHeader), 1, f) == 1 &&
-			fwrite(entry.spirv.data(), sizeof(uint32_t), entry.spirv.size(), f) == entry.spirv.size();
+			fwrite(spirv.data(), sizeof(uint32_t), spirv.size(), f) == spirv.size();
 	}
 	if (ok) {
 		dirty_ = false;
@@ -2073,15 +2087,23 @@ void SPIRVCache::SaveIfDirty() {
 		}
 		path = path_;
 	}
-	FILE *f = File::OpenCFile(path, "wb");
+	// Written to a file of its own and moved into place, so that processes saving at once (headless runs in
+	// parallel) don't write over each other in one file.
+	char suffix[32];
+	snprintf(suffix, sizeof(suffix), ".%016llx.tmp", (unsigned long long)std::chrono::steady_clock::now().time_since_epoch().count());
+	const Path tempPath = path.WithExtraExtension(suffix);
+	FILE *f = File::OpenCFile(tempPath, "wb");
 	if (!f) {
 		return;
 	}
-	// A small fixed set of shaders, so keep everything - including ones this run didn't need.
-	if (!Write(f, false)) {
+	bool ok = Write(f);
+	ok = fclose(f) == 0 && ok;
+	// Rename doesn't replace an existing file on Windows or for content URIs.
+	ok = ok && (File::Rename(tempPath, path) || (File::Delete(path) && File::Rename(tempPath, path)));
+	if (!ok) {
 		ERROR_LOG(Log::G3D, "Failed to write the SPIR-V cache, disk full?");
+		File::Delete(tempPath);
 	}
-	fclose(f);
 }
 
 bool GLSLtoSPV(const VkShaderStageFlagBits shader_type, const char *sourceCode, GLSLVariant variant,
