@@ -107,6 +107,8 @@ enum class SystemRequestType {
 	OPEN_DISPLAY_SETTINGS,
 
 	SET_SOFT_KEYBOARD_FORCED,
+
+	SCREEN_READER_SPEAK,
 };
 
 // Run a closure on the main thread. Used to safely implement UI that runs on another thread.
@@ -150,6 +152,7 @@ enum SystemProperty {
 	SYSPROP_GPUDRIVER_VERSION,
 	SYSPROP_BUILD_VERSION,
 	SYSPROP_COMPUTER_NAME,
+	SYSPROP_IAP_GOLD_PRICE,  // Localized, like "4,99 €". Empty if unknown.
 
 	// Separate SD cards or similar.
 	// Need hacky solutions to get at this.
@@ -182,6 +185,7 @@ enum SystemProperty {
 	SYSPROP_SUPPORTS_HTTPS,
 
 	SYSPROP_DEBUGGER_PRESENT,
+	SYSPROP_SCREEN_READER_ACTIVE,
 
 	// Available as Int:
 	SYSPROP_SYSTEMVERSION,
@@ -191,6 +195,7 @@ enum SystemProperty {
 	SYSPROP_DISPLAY_LOGICAL_DPI,
 	SYSPROP_DISPLAY_DPI,
 	SYSPROP_DISPLAY_COUNT,
+	SYSPROP_DISPLAY_LIST,  // String vec: one line per display, with details (Android). For System Information.
 
 	// Float only:
 	SYSPROP_DISPLAY_SAFE_INSET_LEFT,
@@ -222,6 +227,7 @@ enum SystemProperty {
 
 	SYSPROP_SUPPORTS_PERMISSIONS,
 	SYSPROP_SUPPORTS_SUSTAINED_PERF_MODE,
+	SYSPROP_EXTERNAL_DISPLAY_BLOCKED,  // The device reports second displays that aren't TVs, so we never show the game on one (Android).
 	SYSPROP_SUPPORTS_OPEN_FILE_IN_EDITOR,  // See FileUtil.cpp: OpenFileInEditor
 
 	// Android-specific.
@@ -333,6 +339,7 @@ enum class UIMessage {
 	ADHOC_SERVER_LIST_CHANGED,
 	SAVESTATE_SLOT_SAVED,  // A save state save finished: written, failed or refused.
 	SOFT_KEYBOARD_HIDDEN,  // The platform closed a soft keyboard forced by System_SetSoftKeyboardForced.
+	GAME_FILE_CHANGED,  // A game file changed, like an iCloud download finishing, so what was read from it is stale. The value is its path.
 };
 
 std::string System_GetProperty(SystemProperty prop);

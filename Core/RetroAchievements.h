@@ -21,6 +21,7 @@ class PointerWrap;
 class FileLoader;
 
 struct rc_client_t;
+struct rc_client_async_handle_t;
 
 namespace Achievements {
 
@@ -31,6 +32,9 @@ struct Statistics {
 
 // Returns true if the user is logged in properly, and everything is set up for playing games with achievements.
 bool IsLoggedIn();
+
+// Returns true while waiting for the server to respond to a login.
+bool IsLoggingIn();
 
 // Returns true if in a game, and achievements are active in the current game.
 bool IsActive();
@@ -85,7 +89,7 @@ bool Shutdown(bool waitForRequests = true);
 
 void DownloadImageIfMissing(std::string_view url, double maxAge = ICON_MAX_AGE_DEFAULT);
 
-/// Called once a frame at vsync time on the CPU thread, during gameplay.
+/// Called on the CPU thread whenever the game flips the display (not at every vsync), during gameplay.
 void FrameUpdate();
 
 /// Called every frame to let background processing happen.
@@ -103,6 +107,10 @@ void Logout();
 void SetGame(const Path &path, IdentifiedFileType fileType, FileLoader *fileLoader);
 void ChangeUMD(const Path &path, FileLoader *fileLoader);  // for in-game UMD change
 void UnloadGame();  // Call when leaving a game.
+
+// Goes up whenever rc_client's game data (achievements, leaderboards) is freed or replaced. UI that keeps
+// pointers into that data must drop them when this changes.
+int GameDataGeneration();
 
 Statistics GetStatistics();
 
